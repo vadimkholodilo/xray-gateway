@@ -162,7 +162,7 @@ Write it to a USB stick (this ERASES the stick), on macOS or Linux:
 
 Then boot the mini PC from the stick. The install wipes its internal disk
 and powers off when finished. Remove the stick, power on, and connect:
-  ssh $GW_ADMIN_USER@$GW_IP
+  ssh $GW_ADMIN_USER@$GW_HOSTNAME.local     (or ssh $GW_ADMIN_USER@$GW_IP)
 
 The ISO embeds your password hash and network settings — keep it private.
 EOF

@@ -10,6 +10,8 @@ table inet filter {
         meta l4proto icmp accept
         meta l4proto ipv6-icmp accept
         tcp dport 22 accept comment "ssh (key-only)"
+        ip saddr @@LAN_NET@@ udp dport 5353 accept comment "mDNS (LAN only)"
+        ip6 saddr fe80::/10 udp dport 5353 accept comment "mDNS (link-local only)"
     }
 
     chain forward {

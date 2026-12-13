@@ -15,7 +15,7 @@ load_config
 step "Base packages"
 DEBIAN_FRONTEND=noninteractive apt-get update -q
 apt_install openssh-server sudo unattended-upgrades apt-listchanges \
-    needrestart nftables ca-certificates curl
+    needrestart nftables ca-certificates curl avahi-daemon
 
 # ---------------------------------------------------------------------------
 step "Admin SSH keys"
@@ -114,6 +114,14 @@ if ! in_chroot; then
         || warn "could not signal systemd-logind; power button config applies after reboot"
 fi
 svc enable xray-gateway-dpkg-recover.service
+
+# ---------------------------------------------------------------------------
+step "mDNS (reachable as $GW_HOSTNAME.local)"
+install_file 644 "$FILES/avahi/avahi-daemon.conf" /etc/avahi/avahi-daemon.conf
+# Avahi ships example service files (e.g. SFTP); announce nothing but our name.
+find /etc/avahi/services -name '*.service' -type f -delete 2>/dev/null || true
+svc enable avahi-daemon
+svc restart avahi-daemon
 
 # ---------------------------------------------------------------------------
 step "Kernel / network hardening (sysctl)"

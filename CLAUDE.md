@@ -64,8 +64,9 @@ Extension points other modules should use rather than editing `os/` files:
 - Firewall: drop `/etc/nftables.d/NN-<module>.nft` with
   `add rule inet filter <chain> ...`. `os` renders
   `10-os-base.nft` from `files/nftables/10-os-base.nft.tpl`. It defines
-  `inet filter` (input and forward default to drop; forward allows LAN →
-  non-LAN IPv4 and drops all IPv6) and `ip nat` (masquerades LAN → non-LAN).
+  `inet filter` (input and forward default to drop; input allows SSH, ICMP
+  and mDNS from the LAN; forward allows LAN → non-LAN IPv4 and drops all
+  IPv6) and `ip nat` (masquerades LAN → non-LAN).
   `lan_cidr` in `lib/common.sh` gives the subnet.
 - sysctl: `/etc/sysctl.d/NN-xray-gateway-<module>.conf`.
 - SSH: don't touch it; `os/` owns it.
@@ -125,5 +126,8 @@ Extension points other modules should use rather than editing `os/` files:
 
   Don't remove these. Any new service must stop quickly, within the
   30 s `DefaultTimeoutStopSec`, or set its own timeout.
+- mDNS (Avahi) announces only the hostname. Don't turn on the reflector or
+  add service announcements without a reason. Docs refer to the gateway as
+  `<GW_HOSTNAME>.local` first and the IP second.
 - The installer powers off on purpose. Don't change it to reboot, because a
   reboot with the stick still in could start a reinstall loop.

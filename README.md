@@ -76,7 +76,9 @@ Next:
 2. Boot from the stick. The boot menu key is often F7, F11, F12 or Esc.
 3. Wait about 10–20 minutes. The PC **powers off** when it's done.
 4. Remove the stick and power the PC on.
-5. Connect with `ssh <GW_ADMIN_USER>@<GW_IP>`.
+5. Connect with `ssh <GW_ADMIN_USER>@<GW_HOSTNAME>.local`, for example
+   `ssh gwadmin@xray-gw.local`. The gateway announces its name on the LAN
+   via mDNS. `ssh <GW_ADMIN_USER>@<GW_IP>` always works too.
 
 ## What happens, step by step
 
@@ -148,8 +150,8 @@ fails. Each one can also be done by hand, as the next sections show.
    `late_command`) copies `/xgw` to `/opt/xray-gateway` and runs
    `/opt/xray-gateway/install.sh` in the new system. That moves the config to
    `/etc/xray-gateway/` and applies the `os` module: SSH hardening, automatic
-   updates, power button shutdown and power-loss recovery, sysctl,
-   forwarding, firewall and log limits. See
+   updates, power button shutdown and power-loss recovery, mDNS
+   (`<hostname>.local`), sysctl, forwarding, firewall and log limits. See
    [os/README.md](os/README.md). The log is at
    `/var/log/xray-gateway-install.log`.
 8. **Installs GRUB** to the chosen disk, including the fallback EFI path,
@@ -287,7 +289,7 @@ mode rebuilds the stick and may break the boot setup.
 ## After the install
 
 ```sh
-ssh gwadmin@192.168.1.2                        # your GW_ADMIN_USER / GW_IP
+ssh gwadmin@xray-gw.local                      # or ssh gwadmin@192.168.1.2
 sudo cat /var/log/xray-gateway-install.log     # output of the setup step
 sudo nft list ruleset                          # firewall + NAT
 sysctl net.ipv4.ip_forward                     # should be 1
@@ -338,6 +340,7 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
 | Installer stops and asks a question | Something in the preseed didn't fit this machine. Connect a screen. The question shows the cause. Press Alt+F4 for the installer log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
 | "Execution of preseeded command failed" | `install.sh` failed. Debian itself is installed. Continue, boot it, log in at the console with your admin user and password, read `/var/log/xray-gateway-install.log`, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
 | Can't SSH in after the install | Check that the PC is powered on and that `ping <GW_IP>` works. Make sure **`GW_IP` is outside the router's DHCP pool**, or another device may take the same address. Connect with the key you configured, e.g. `ssh -i ~/.ssh/id_ed25519 …`. As a fallback, log in at the console with your password. |
+| `xray-gw.local` doesn't resolve | Use the IP to connect in the meantime. **Wi-Fi:** many routers block multicast between Wi-Fi and wired devices. Turn off "AP/client isolation" and "multicast/IGMP snooping" or "multicast enhancement" on the router. **Client support:** macOS, iOS, Linux (with `libnss-mdns`) and Windows 10+ resolve `.local` names. Android support varies by app. **Name clash:** if another device already uses the name, Avahi renames the gateway to `xray-gw-2.local` (`journalctl -u avahi-daemon` shows this). |
 | Power button does nothing | Run `journalctl -b -u systemd-logind \| grep -i power` over SSH. If no "Power key pressed" line appears, check the firmware for a power-button setting. As a fallback, run `sudo poweroff` over SSH. |
 | Gateway doesn't come back after a power outage | Set "Restore on AC power loss" to **Power On** in the firmware. See [Power and shutdown](#power-and-shutdown). |
 | PC reinstalls itself on every boot | The stick is still plugged in and comes first in the boot order. Remove it. |
@@ -350,6 +353,8 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
   option 3) to something other than itself. Many stock firmwares can't. If
   yours can't, the plan is to turn off the router's DHCP and run DHCP on the
   mini PC instead (planned module).
+- For `<hostname>.local` names to work over Wi-Fi, the router must pass
+  multicast between Wi-Fi and wired devices, with AP/client isolation off.
 - **Turn off IPv6 on the router's LAN side.** The gateway never routes IPv6.
   If the router hands out IPv6 itself, clients send IPv6 straight to it and
   bypass the gateway entirely.

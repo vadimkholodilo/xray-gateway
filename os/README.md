@@ -27,8 +27,9 @@ This file covers what the module configures and why.
 | Updates | `unattended-upgrades` installs security updates, point releases and stable-updates daily, removes unused kernels and dependencies, and reboots at `GW_REBOOT_TIME` when an update needs it. `needrestart` restarts services automatically. |
 | Power | A short press of the power button triggers a clean shutdown (logind `HandlePowerKey=poweroff`, ignoring inhibitor locks). Sleep, suspend and hibernate are masked, and the lid switch is ignored. The default service stop timeout is 30 s, while `unattended-upgrades` keeps its own longer timeout so a running upgrade finishes first. |
 | Power loss | The GRUB kernel command line gets `fsck.repair=yes` (repair at boot without asking) and `panic=10` (reboot after a kernel panic). `xray-gateway-dpkg-recover.service` runs `dpkg --configure -a` at boot. Upgrades run in small steps (`MinimalSteps`). |
+| mDNS | Avahi announces `<GW_HOSTNAME>.local`, with addresses only. It announces no services or host info, never repeats mDNS traffic between networks (no reflector), and doesn't use wide-area DNS-SD. Avahi's example service files are removed. |
 | Forwarding | IPv4 forwarding is on. Traffic from the LAN subnet (worked out from `GW_IP`/`GW_NETMASK`) to anywhere outside it is forwarded and **masqueraded** to the gateway's IP. IPv6 is never forwarded. |
-| Firewall | nftables blocks inbound traffic by default and allows SSH and ICMP. Forwarding allows only LAN → non-LAN IPv4 plus replies. Other modules add rules in `/etc/nftables.d/NN-*.nft`. |
+| Firewall | nftables blocks inbound traffic by default and allows SSH, ICMP, and mDNS (UDP 5353, only from the LAN subnet and link-local IPv6). Forwarding allows only LAN → non-LAN IPv4 plus replies. Other modules add rules in `/etc/nftables.d/NN-*.nft`. |
 | sysctl | Hides kernel pointers and dmesg, blocks unprivileged BPF, ignores redirects and source routing, and **never sends ICMP redirects** (on a one-NIC gateway, redirects would tell clients to bypass it). |
 | Journald | Persistent logs, capped at 200 MB / 1 month. |
 
