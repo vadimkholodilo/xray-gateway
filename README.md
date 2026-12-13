@@ -34,6 +34,299 @@ The box is headless: everything happens over SSH, and it updates itself.
 Until `xray/` exists, the gateway just routes: client traffic leaves through
 the router unencrypted, the same as without the gateway.
 
+## Contents
+
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [What happens, step by step](#what-happens-step-by-step)
+- [Building by hand](#building-by-hand)
+- [Writing the USB stick by hand](#writing-the-usb-stick-by-hand)
+- [After the install](#after-the-install)
+- [Troubleshooting](#troubleshooting)
+- [Router setup](#router-setup)
+- [Layout](#layout)
+
+## Requirements
+
+**Your computer** (macOS or Linux; on Windows use WSL2, which is untested):
+
+- [Docker](https://docs.docker.com/get-docker/). All ISO tooling runs in a
+  small Debian container, so the build behaves the same on every OS. On
+  Linux, your user needs to be in the `docker` group, or use rootless Docker.
+- `bash`, `tar` and `git`. The stock macOS versions are fine.
+- An SSH key pair. If you don't have one: `ssh-keygen -t ed25519`.
+- A USB stick of 1 GB or more. **It will be erased.**
+
+**The gateway:** any x86-64 (amd64) mini PC with wired Ethernet and at least
+2 GB of storage. Its internal disk will be **erased**.
+
+## Quick start
+
+```sh
+cp config.env.example config.env
+$EDITOR config.env      # IP, router, SSH key, user (comments explain each)
+./os/build-iso.sh       # asks for the admin password if no hash is set
+./os/flash-usb.sh       # macOS or Linux: writes + verifies the stick
+```
+
+Next:
+
+1. Plug the stick into the mini PC and connect it to the router with a cable.
+2. Boot from the stick. The boot menu key is often F7, F11, F12 or Esc.
+3. Wait about 10–20 minutes. The PC **powers off** when it's done.
+4. Remove the stick and power the PC on.
+5. Connect with `ssh <GW_ADMIN_USER>@<GW_IP>`.
+
+## What happens, step by step
+
+Knowing the stages makes it easier to see what went wrong if something
+fails. Each one can also be done by hand, as the next sections show.
+
+### 1. `os/build-iso.sh` (on your computer)
+
+1. **Reads and checks `config.env`.** It catches IP and netmask mistakes, a
+   router outside the subnet, invalid names, and a private key given where
+   the public key belongs.
+2. **Gets the admin password hash.** If `GW_ADMIN_PASSWORD_HASH` is empty, it
+   asks for a password and hashes it with `mkpasswd` inside Docker. The
+   password itself is never stored.
+3. **Stages the payload** in `out/stage/`:
+   ```
+   out/stage/preseed.cfg            answers for the Debian installer,
+                                    rendered from os/installer/preseed.cfg.tpl
+   out/stage/xgw/                   copy of this repo (no .git, out/, config.env)
+   out/stage/xgw/config/gateway.env per-device settings (no secrets)
+   out/stage/xgw/config/authorized_keys   your SSH public key(s)
+   ```
+4. **Builds the Docker image** `xray-gateway-iso-builder` from
+   `os/installer/Dockerfile` and runs `os/installer/repack-iso.sh` in it:
+   1. **Downloads the current Debian stable netinst ISO** from
+      cdimage.debian.org, along with its `SHA512SUMS` and `SHA512SUMS.sign`.
+   2. **Checks the signature.** `SHA512SUMS` must be signed by the Debian CD
+      signing key `DF9B 9C49 EAA9 2984 3258 9D76 DA87 E80D 6294 BE9B`, and
+      the ISO must match its SHA512.
+   3. **Adds the payload to the installer's initrd.** The installer runs from
+      `/install.amd/initrd.gz`. The payload is packed as a second gzip'd cpio
+      archive and appended to it. The Linux kernel unpacks both, so the
+      installer starts with `/preseed.cfg` and `/xgw/` already in place.
+   4. **Replaces the boot menus.** `/boot/grub/grub.cfg` (UEFI) and
+      `/isolinux/isolinux.cfg` (BIOS) start the automated install after
+      10 seconds.
+   5. **Repacks the ISO** with `xorriso -boot_image any replay`. This keeps
+      Debian's original BIOS, UEFI and hybrid-USB boot setup unchanged.
+5. **Result:** `out/xray-gateway-installer.iso`. The downloaded Debian ISO is
+   cached in `out/cache/`.
+
+### 2. `os/flash-usb.sh` (on your computer)
+
+1. **Lists only whole, physical, USB-attached disks.** It never lists the
+   disk your system runs from.
+2. **Asks you to confirm.** It shows the disk's partitions, and you must type
+   its id. Disks over 256 GB need a second confirmation.
+3. **Writes and verifies.** It unmounts the disk, writes the ISO with `dd`,
+   reads it back and compares SHA-256 checksums, then ejects the stick.
+
+### 3. Debian installer (on the mini PC, 10–20 minutes, no screen needed)
+
+1. **Boots** from the stick. After the 10-second menu, the automated install
+   starts.
+2. **Reads `/preseed.cfg`** from the initrd before asking anything. Language,
+   keyboard, network and every other question are pre-answered.
+3. **Configures the network.** It sets the static IP, netmask, router and
+   DNS. DHCP is never used. It loads non-free firmware if the network card
+   needs it.
+4. **Picks the disk.** `os/installer/select-disk.sh` chooses the internal
+   disk, preferring NVMe, then SATA, then eMMC. It skips the USB stick,
+   removable disks, USB disks and anything under 4 GiB.
+5. **Erases and partitions that disk.** It uses a GPT label, an EFI partition
+   if the machine boots via UEFI, one root partition and swap.
+6. **Installs Debian.** The packages come from deb.debian.org over HTTPS: a
+   minimal system plus SSH, sudo, nftables and unattended-upgrades. Root is
+   locked, and your admin user gets sudo.
+7. **Runs the repo's own setup.** The installer's last step (preseed
+   `late_command`) copies `/xgw` to `/opt/xray-gateway` and runs
+   `/opt/xray-gateway/install.sh` in the new system. That moves the config to
+   `/etc/xray-gateway/` and applies the `os` module: SSH hardening, automatic
+   updates, sysctl, forwarding, firewall and log limits. See
+   [os/README.md](os/README.md). The log is at
+   `/var/log/xray-gateway-install.log`.
+8. **Installs GRUB** to the chosen disk, including the fallback EFI path,
+   then **powers off**. It powers off rather than rebooting, so it can't boot
+   the stick again and reinstall.
+
+## Building by hand
+
+If `build-iso.sh` fails, you can do the same steps yourself. Run them in a
+Debian container, or on any Debian or Ubuntu machine, from the repo root:
+
+```sh
+docker run -it --rm -v "$PWD:/work" -w /work debian:trixie-slim bash
+apt-get update && apt-get install -y xorriso cpio gzip curl ca-certificates gnupg whois
+```
+
+**1. Download and verify Debian.**
+
+```sh
+mkdir -p out/cache && cd out/cache
+URL=https://cdimage.debian.org/debian-cd/current/amd64/iso-cd
+curl -fL -O "$URL/SHA512SUMS" -O "$URL/SHA512SUMS.sign"
+curl -fsSL 'https://keyring.debian.org/pks/lookup?op=get&options=mr&search=0xDF9B9C49EAA9298432589D76DA87E80D6294BE9B' \
+  | sed -n '/BEGIN PGP/,/END PGP/p' | gpg --import
+gpg --verify SHA512SUMS.sign SHA512SUMS
+#   must say "Good signature from Debian CD signing key"
+#   with fingerprint DF9B 9C49 EAA9 2984 3258  9D76 DA87 E80D 6294 BE9B
+ISO=$(grep -oE 'debian-[0-9.]+-amd64-netinst\.iso' SHA512SUMS | head -n1)
+curl -fL -O "$URL/$ISO"
+grep " $ISO\$" SHA512SUMS | sha512sum -c -     # must print: OK
+cd ../..
+```
+
+**2. Hash the admin password.** Copy the output, which starts with `$6$`.
+
+```sh
+mkpasswd -m sha-512
+```
+
+**3. Stage the payload.** Use your own values.
+
+```sh
+mkdir -p out/stage/xgw/config
+tar --exclude=./.git --exclude=./out --exclude=./config.env -cf - . \
+  | tar -C out/stage/xgw -xf -
+
+cat > out/stage/xgw/config/gateway.env <<'EOF'
+GW_HOSTNAME=xray-gw
+GW_DOMAIN=lan
+GW_ADMIN_USER=gwadmin
+GW_IP=192.168.1.2
+GW_NETMASK=255.255.255.0
+GW_ROUTER=192.168.1.1
+GW_DNS="1.1.1.1 9.9.9.9"
+GW_TIMEZONE=Etc/UTC
+GW_REBOOT_TIME=04:00
+EOF
+
+# Paste your PUBLIC key (the contents of ~/.ssh/id_ed25519.pub):
+echo 'ssh-ed25519 AAAA... you@laptop' > out/stage/xgw/config/authorized_keys
+
+cp os/installer/preseed.cfg.tpl out/stage/preseed.cfg
+```
+
+Next, edit `out/stage/preseed.cfg` and replace every `@@GW_...@@`
+placeholder with your values. `@@GW_ADMIN_PASSWORD_HASH@@` gets the hash from
+step 2. When you're done, this must print nothing:
+
+```sh
+grep -n '@@GW_' out/stage/preseed.cfg
+```
+
+Then fix the permissions:
+
+```sh
+find out/stage -type d -exec chmod 755 {} +
+find out/stage -type f -exec chmod 644 {} +
+find out/stage -name '*.sh' -exec chmod 755 {} +
+```
+
+**4. Append the payload to the installer initrd.**
+
+```sh
+W=$(mktemp -d)
+xorriso -osirrox on -indev "out/cache/$ISO" -extract /install.amd/initrd.gz "$W/initrd.gz"
+(cd out/stage && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort \
+  | cpio -o -H newc -R 0:0) | gzip -9 > "$W/payload.gz"
+cat "$W/initrd.gz" "$W/payload.gz" > "$W/initrd-new.gz"
+```
+
+**5. Repack the ISO.**
+
+```sh
+xorriso -indev "out/cache/$ISO" -outdev out/xray-gateway-installer.iso \
+  -map "$W/initrd-new.gz" /install.amd/initrd.gz \
+  -map os/installer/grub.cfg /boot/grub/grub.cfg \
+  -map os/installer/isolinux.cfg /isolinux/isolinux.cfg \
+  -boot_image any replay
+exit   # leave the container
+```
+
+On Linux, files the container created belong to root. Fix that with
+`sudo chown -R "$USER" out`.
+
+## Writing the USB stick by hand
+
+Identify the stick carefully. Writing to the wrong disk destroys its data.
+
+**macOS**
+
+```sh
+diskutil list external physical          # find the stick by size/name, e.g. /dev/disk4
+diskutil unmountDisk /dev/disk4
+sudo dd if=out/xray-gateway-installer.iso of=/dev/rdisk4 bs=4m status=progress
+sync && diskutil eject /dev/disk4
+```
+
+Use `rdisk` (the raw device), not `disk`; it's much faster. If macOS then
+says the disk isn't readable, click **Ignore**.
+
+**Linux**
+
+```sh
+lsblk -o NAME,SIZE,TRAN,MODEL            # the stick has TRAN=usb, e.g. sdb
+sudo umount /dev/sdb?* 2>/dev/null
+sudo dd if=out/xray-gateway-installer.iso of=/dev/sdb bs=4M conv=fsync status=progress
+```
+
+Use the whole disk (`/dev/sdb`), not a partition (`/dev/sdb1`).
+
+**Windows or anything else:** use [balenaEtcher](https://etcher.balena.io/),
+or [Rufus](https://rufus.ie/) in **"DD Image" mode**. Rufus's default ISO
+mode rebuilds the stick and may break the boot setup.
+
+## After the install
+
+```sh
+ssh gwadmin@192.168.1.2                        # your GW_ADMIN_USER / GW_IP
+sudo cat /var/log/xray-gateway-install.log     # output of the setup step
+sudo nft list ruleset                          # firewall + NAT
+sysctl net.ipv4.ip_forward                     # should be 1
+systemctl list-timers 'apt-*'                  # automatic updates scheduled
+```
+
+**Re-applying configuration.** `install.sh` is idempotent: running it again
+changes only what differs. After changing the repo:
+
+```sh
+rsync -a --delete --exclude .git --exclude out --exclude config.env \
+    ./ <user>@<GW_IP>:/tmp/xray-gateway/
+ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/ \
+    && sudo /opt/xray-gateway/install.sh'
+```
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---------|----------------------|
+| `cannot talk to Docker` | Start Docker Desktop. On Linux, run `sudo usermod -aG docker $USER` and log in again. |
+| Key download or signature check fails | Usually a network or proxy problem. Retry. As a last resort, `XGW_SKIP_GPG=1 ./os/build-iso.sh` still checks the SHA512 over HTTPS, but it is less safe. |
+| `flash-usb.sh` finds no disks | The stick must be on USB. SD-card readers and Thunderbolt enclosures are not offered. Run `./os/flash-usb.sh --list`, or [write it by hand](#writing-the-usb-stick-by-hand). |
+| Mini PC doesn't boot the stick | Pick the stick in the firmware's boot menu. Prefer the "UEFI: …" entry. If it's still ignored, try turning off Secure Boot, or switch between UEFI and Legacy/CSM mode. |
+| Installer stops and asks a question | Something in the preseed didn't fit this machine. Connect a screen. The question shows the cause. Press Alt+F4 for the installer log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
+| "Execution of preseeded command failed" | `install.sh` failed. Debian itself is installed. Continue, boot it, log in at the console with your admin user and password, read `/var/log/xray-gateway-install.log`, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
+| Can't SSH in after the install | Check that the PC is powered on and that `ping <GW_IP>` works. Make sure **`GW_IP` is outside the router's DHCP pool**, or another device may take the same address. Connect with the key you configured, e.g. `ssh -i ~/.ssh/id_ed25519 …`. As a fallback, log in at the console with your password. |
+| PC reinstalls itself on every boot | The stick is still plugged in and comes first in the boot order. Remove it. |
+
+## Router setup
+
+- **Reserve `GW_IP` outside the router's DHCP pool**, for example by making
+  the pool .100–.200 and using .2 for the gateway.
+- The router's DHCP server must let you set the **default gateway** (DHCP
+  option 3) to something other than itself. Many stock firmwares can't. If
+  yours can't, the plan is to turn off the router's DHCP and run DHCP on the
+  mini PC instead (planned module).
+- **Turn off IPv6 on the router's LAN side.** The gateway never routes IPv6.
+  If the router hands out IPv6 itself, clients send IPv6 straight to it and
+  bypass the gateway entirely.
+
 ## Layout
 
 Each top-level folder is one module that owns one concern.
@@ -43,54 +336,12 @@ config.env.example   build-time settings (copy to config.env, gitignored)
 install.sh           runs on the gateway: applies modules in order (idempotent)
 lib/common.sh        shared bash helpers for on-gateway scripts
 os/                  core OS: unattended installer ISO + base provisioning
-  build-iso.sh       (your computer) builds out/xray-gateway-installer.iso
-  flash-usb.sh       (macOS) writes the ISO to a USB stick and verifies it
-  installer/         preseed template, disk picker, boot menus, ISO repack
+  build-iso.sh       (your computer) builds out/xray-gateway-installer.iso via Docker
+  flash-usb.sh       (your computer, macOS/Linux) writes the ISO to a USB stick
+  installer/         preseed template, disk picker, boot menus, ISO repack, Dockerfile
   provision.sh       (gateway) SSH, auto-updates, sysctl, forwarding, firewall
   files/             config files installed by provision.sh
 ```
 
-On the gateway the repo lives in `/opt/xray-gateway` and per-device settings
-in `/etc/xray-gateway/`.
-
-## Quick start
-
-Needs Docker (macOS) or a Linux host with `xorriso cpio curl gpg`.
-
-```sh
-cp config.env.example config.env
-$EDITOR config.env           # IP, router, SSH key, user
-./os/build-iso.sh            # prompts for the admin password if no hash set
-```
-
-Write the ISO to a USB stick. On macOS run `./os/flash-usb.sh`, which offers
-only external USB disks, makes you type the disk id to confirm, and verifies
-the stick afterwards. On Linux use
-`sudo dd if=out/xray-gateway-installer.iso of=/dev/sdX bs=4M conv=fsync status=progress`.
-Boot the mini PC from the stick and wait. The install **erases the mini PC's internal disk** and then
-**powers off**. Remove the stick, power on, then connect with
-`ssh <user>@<GW_IP>`.
-
-See [os/README.md](os/README.md) for details and safety notes.
-
-## Re-applying configuration
-
-After changing the repo, copy it to the box and re-run:
-
-```sh
-rsync -a --delete --exclude .git --exclude out --exclude config.env \
-    ./ <user>@<GW_IP>:/tmp/xray-gateway/
-ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/ \
-    && sudo /opt/xray-gateway/install.sh'
-```
-
-## Router compatibility
-
-The router's DHCP server must let you set the **default gateway** (DHCP
-option 3) to something other than itself. Many stock firmwares can't do that.
-If yours can't, the plan is to switch off the router's DHCP and run DHCP on
-the mini PC instead (planned module).
-
-**Turn off IPv6 on the router's LAN side.** The gateway never routes IPv6, but
-if the router hands out IPv6 itself, clients send IPv6 traffic straight to the
-router and bypass the gateway entirely.
+On the gateway, the repo lives in `/opt/xray-gateway` and per-device settings
+are in `/etc/xray-gateway/`.

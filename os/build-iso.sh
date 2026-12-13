@@ -7,8 +7,10 @@
 # Output: out/xray-gateway-installer.iso — write it to a USB stick, boot the
 # mini PC from it, wait until it powers off, remove the stick, power on.
 #
-# Runs on Linux natively, or anywhere with Docker (macOS). Host side is kept
-# bash 3.2 compatible for stock macOS.
+# Host requirements: bash (3.2+ is fine, stock macOS works), tar, and Docker.
+# All ISO tooling (xorriso, cpio, gpg, mkpasswd) runs inside a small Debian
+# container (os/installer/Dockerfile), so the build behaves the same on
+# macOS and Linux. Step-by-step manual equivalent: README.md, "Building by hand".
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -65,31 +67,20 @@ grep -q 'PRIVATE KEY' "$keyfile" && die "$keyfile is a PRIVATE key — point to 
 pubkeys=$(grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ' "$keyfile" || true)
 [ -n "$pubkeys" ] || die "no SSH public keys found in $keyfile"
 
-# --- Docker fallback --------------------------------------------------------
-have_native_tools() {
-    [ "$(uname -s)" = Linux ] || return 1
-    local t
-    for t in xorriso cpio gzip curl sha512sum gpg; do command -v "$t" >/dev/null || return 1; done
-}
+# --- Docker builder image ---------------------------------------------------
 ensure_image() {
-    command -v docker >/dev/null || die "need Docker (or a Linux host with xorriso cpio curl gpg)"
+    [ -n "${IMAGE_READY:-}" ] && return
+    command -v docker >/dev/null || die "Docker is required: https://docs.docker.com/get-docker/"
+    docker info >/dev/null 2>&1 || die "cannot talk to Docker — is it running? (Linux: are you in the 'docker' group?)"
     log "preparing builder image ($IMAGE)"
-    docker build -q -t "$IMAGE" "$REPO/os/installer" >/dev/null
+    docker build -q -t "$IMAGE" "$REPO/os/installer" >/dev/null || die "docker build failed"
+    IMAGE_READY=1
 }
 
 # --- Password hash ----------------------------------------------------------
-hash_password() { # reads password on stdin, prints crypt hash
-    local pw h
-    IFS= read -r pw
-    # shellcheck disable=SC2016 # literal $6$ prefix
-    if h=$(printf '%s' "$pw" | openssl passwd -6 -stdin 2>/dev/null) && [[ $h == '$6$'* ]]; then
-        printf '%s\n' "$h"
-    elif command -v mkpasswd >/dev/null; then
-        printf '%s\n' "$pw" | mkpasswd -m sha-512 -s
-    else
-        ensure_image
-        printf '%s\n' "$pw" | docker run --rm -i "$IMAGE" mkpasswd -m sha-512 -s
-    fi
+hash_password() { # reads password on stdin, prints sha-512 crypt hash
+    ensure_image
+    docker run --rm -i "$IMAGE" mkpasswd -m sha-512 -s
 }
 
 if [ -z "$GW_ADMIN_PASSWORD_HASH" ]; then
@@ -111,12 +102,17 @@ fi
 # stage/xgw/config/       -> per-device config, moved to /etc/xray-gateway
 log "staging payload"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/xgw/config"
+mkdir -p "$STAGE/xgw/config" "$OUT"
 trap 'rm -rf "$STAGE"' EXIT
 
-# Copy tracked + untracked-but-not-ignored files (skips .git, out/, config.env).
-(cd "$REPO" && git ls-files --cached --others --exclude-standard) \
-    | while IFS= read -r f; do [ -e "$REPO/$f" ] && printf '%s\n' "$f"; done \
+# Copy the repo without .git, out/ and config.env. In a git checkout use git's
+# view (tracked + untracked-but-not-ignored); in a downloaded ZIP use find.
+if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    (cd "$REPO" && git ls-files --cached --others --exclude-standard)
+else
+    (cd "$REPO" && find . -type f ! -path './.git/*' ! -path './out/*' \
+        ! -name config.env ! -name .DS_Store | sed 's|^\./||')
+fi | while IFS= read -r f; do [ -e "$REPO/$f" ] && printf '%s\n' "$f"; done \
     >"$OUT/.payload-files"
 COPYFILE_DISABLE=1 tar -C "$REPO" -cf - -T "$OUT/.payload-files" | tar -C "$STAGE/xgw" -xf -
 rm -f "$OUT/.payload-files"
@@ -149,23 +145,20 @@ find "$STAGE" -type f -exec chmod 644 {} +
 find "$STAGE" -type f -name '*.sh' -exec chmod 755 {} +
 
 # --- Repack ISO -------------------------------------------------------------
-if have_native_tools; then
-    "$REPO/os/installer/repack-iso.sh" "$STAGE" "$ISO"
-else
-    ensure_image
-    docker run --rm --user "$(id -u):$(id -g)" \
-        -e DEBIAN_CD_URL -e DEBIAN_CD_KEY -e XGW_SKIP_GPG \
-        -v "$REPO:/work" -w /work "$IMAGE" \
-        os/installer/repack-iso.sh out/stage out/xray-gateway-installer.iso
-fi
+ensure_image
+# --user: output files belong to you, not root. :z relabels the mount for
+# SELinux hosts (Fedora/RHEL) and is ignored elsewhere.
+docker run --rm --user "$(id -u):$(id -g)" \
+    -e DEBIAN_CD_URL -e DEBIAN_CD_KEY -e XGW_SKIP_GPG \
+    -v "$REPO:/work:z" -w /work "$IMAGE" \
+    os/installer/repack-iso.sh out/stage out/xray-gateway-installer.iso
 
 cat <<EOF
 
 Done: $ISO
 
-Write it to a USB stick (this ERASES the stick):
-  macOS:  ./os/flash-usb.sh
-  Linux:  sudo dd if="$ISO" of=/dev/sdX bs=4M conv=fsync status=progress
+Write it to a USB stick (this ERASES the stick), on macOS or Linux:
+  ./os/flash-usb.sh
 
 Then boot the mini PC from the stick. The install wipes its internal disk
 and powers off when finished. Remove the stick, power on, and connect:

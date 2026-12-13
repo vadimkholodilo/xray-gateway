@@ -21,6 +21,16 @@ gateway. Read `README.md` for the topology and roadmap.
   at a time and keep changes small and reviewable. Don't scaffold future
   modules ahead of time.
 - **Bash first, Python only when needed** (for example, the web UI).
+- **Usable by as many people as possible.**
+  - The ISO build always runs in Docker on every OS. Host requirements stay
+    at bash, tar, git and Docker. Don't add native or Homebrew build paths;
+    this was decided deliberately.
+  - `flash-usb.sh` detects macOS or Linux and needs no extra packages.
+  - Everything must also work from a downloaded ZIP (no `.git`).
+- **Documented well enough to do by hand.** `README.md` explains every stage
+  and has manual equivalents ("Building by hand", "Writing the USB stick by
+  hand", "Troubleshooting"). When you change build, flash or install
+  behavior, update those sections in the same change.
 
 ## Layout and module contract
 
@@ -64,8 +74,9 @@ Extension points other modules should use rather than editing `os/` files:
 
 | Script | Runs on | Shell constraints |
 |--------|---------|-------------------|
-| `os/build-iso.sh`, `os/flash-usb.sh` | user's machine (macOS) | **bash 3.2 compatible**: no assoc arrays, `mapfile`, `${x,,}` |
-| `os/installer/repack-iso.sh` | Linux or the Docker builder image | bash, GNU tools |
+| `os/build-iso.sh` | user's machine (macOS/Linux) | **bash 3.2 compatible** (no assoc arrays, `mapfile`, `${x,,}`); BSD and GNU tools; all heavy lifting goes through `docker run` |
+| `os/flash-usb.sh` | user's machine (macOS/Linux) | bash 3.2; platform code only inside its `case $(uname -s)` layer (`os_*` functions) |
+| `os/installer/repack-iso.sh` | inside the Docker builder image (Debian) | bash, GNU tools |
 | `os/installer/select-disk.sh` | debian-installer | **busybox ash, POSIX sh only**, no awk |
 | `install.sh`, `*/provision.sh`, `lib/` | the gateway (Debian stable) | bash 5 |
 
@@ -78,7 +89,12 @@ Extension points other modules should use rather than editing `os/` files:
   prompts.
 - For installer changes, build an ISO with a throwaway config
   (`./os/build-iso.sh /path/to/test.env`) and, if possible, boot it in QEMU
-  (see `os/README.md`).
+  (see `os/README.md`). If you changed build steps, also run the README's
+  "Building by hand" commands in a container and check that they still
+  produce a working ISO.
+- For `flash-usb.sh` changes, test the Linux disk filter with stub
+  `lsblk`/`findmnt` scripts in a container: a USB stick, a USB disk holding
+  `/` through LVM, and an internal NVMe. Only the stick may be offered.
 - For firewall or forwarding changes, re-test on a mock LAN in Docker:
   client → gateway container (load the rendered ruleset) → router container
   → server on a second network. The server must see the gateway's IP as the

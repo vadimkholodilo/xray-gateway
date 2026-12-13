@@ -3,52 +3,20 @@
 Core operating system: an unattended Debian installer, and the base
 configuration every gateway gets.
 
-## How the installer works
+The full build → write → install flow, including how to do each step by
+hand and troubleshooting, is in the [top-level README](../README.md#what-happens-step-by-step).
+This file covers what the module configures and why.
 
-`os/build-iso.sh` (runs on your computer):
-
-1. Reads and checks `config.env`, then reads your SSH public key and the
-   admin password hash (it asks for the password if no hash is set).
-2. Stages the payload:
-   - `preseed.cfg` is rendered from `installer/preseed.cfg.tpl`.
-   - `xgw/` is a copy of the repo (git-tracked and untracked-but-not-ignored files).
-   - `xgw/config/` holds `gateway.env` and `authorized_keys`.
-3. Runs `installer/repack-iso.sh`, natively on Linux or in Docker otherwise. That script:
-   - downloads the current Debian stable amd64 netinst ISO;
-   - checks the checksum file's GPG signature against the Debian CD signing
-     key, then checks the ISO's SHA512;
-   - appends the payload to the installer initrd as an extra cpio archive;
-   - replaces the GRUB/isolinux menus so the install starts on its own;
-   - repacks the ISO with `xorriso -boot_image any replay`, so it still boots
-     from USB in both BIOS and UEFI mode.
-
-On the mini PC, debian-installer:
-
-- reads `/preseed.cfg` from the initrd before asking anything;
-- sets the static IP, locale, timezone and a locked root account, and creates
-  the admin user with sudo;
-- runs `installer/select-disk.sh` to pick the **internal** disk (it skips the
-  USB stick and other removable or USB disks, and prefers NVMe, then SATA,
-  then eMMC);
-- partitions with the GPT "atomic" recipe (one root partition plus swap);
-- installs a minimal system plus SSH;
-- in `late_command`, copies the repo to `/opt/xray-gateway` and runs
-  `install.sh` in the target chroot (log: `/var/log/xray-gateway-install.log`);
-- **powers off** at the end.
-
-## Writing the USB stick (macOS)
-
-`os/flash-usb.sh` writes the ISO with `dd` to the raw device (`/dev/rdiskN`)
-and reads it back to compare SHA-256. To prevent writing to the wrong disk:
-
-- It offers only whole, physical, external disks on the USB bus.
-- You must type the disk id (for example `disk4`) to confirm.
-- Disks larger than 256 GB need a second confirmation.
-
-The ISO already contains everything the gateway needs, so there is no
-separate step to copy files. On macOS older than 13, `dd` can't show
-progress, so the script installs `pv` with Homebrew. Use `--list` to see
-which disks qualify.
+| File | Role |
+|------|------|
+| `build-iso.sh` | Checks config, stages the payload, runs `installer/repack-iso.sh` in Docker |
+| `flash-usb.sh` | Writes and verifies the USB stick (macOS + Linux) |
+| `installer/preseed.cfg.tpl` | Debian installer answers (network, accounts, partitioning, packages, `late_command`) |
+| `installer/select-disk.sh` | Runs inside the installer and picks the internal target disk |
+| `installer/repack-iso.sh` | Downloads and verifies Debian, appends the payload to the initrd, repacks the ISO |
+| `installer/grub.cfg`, `installer/isolinux.cfg` | Boot menus (UEFI / BIOS) that auto-start the install |
+| `installer/Dockerfile` | Build toolchain image (xorriso, cpio, gnupg, mkpasswd) |
+| `provision.sh` + `files/` | Base configuration applied on the gateway |
 
 ## What provision.sh sets up
 

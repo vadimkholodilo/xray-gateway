@@ -4,8 +4,9 @@
 # boot menus that start the unattended install.
 #
 # Usage: repack-iso.sh <stage-dir> <output.iso>
-# Needs Linux with xorriso, cpio, gzip, curl, sha512sum (and gpg to verify
-# the checksum signature). os/build-iso.sh runs it in Docker when needed.
+# Runs inside the builder container (os/installer/Dockerfile), started by
+# os/build-iso.sh. Works on any Debian/Ubuntu host with: xorriso cpio gzip
+# curl gnupg (coreutils). README.md "Building by hand" explains each step.
 #
 # Env:
 #   DEBIAN_CD_URL   directory holding the ISO + SHA512SUMS
@@ -32,7 +33,12 @@ done
 
 mkdir -p "$cache"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    # Stop the gpg-agent/dirmngr started for our throwaway keyring.
+    if [ -d "$work/gnupg" ]; then GNUPGHOME="$work/gnupg" gpgconf --kill all 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
 
 # --- Fetch and verify -------------------------------------------------------
 log "fetching checksums from $cd_url"
@@ -45,8 +51,15 @@ else
     curl -fsSL --proto '=https' "$cd_url/SHA512SUMS.sign" -o "$cache/SHA512SUMS.sign"
     export GNUPGHOME="$work/gnupg"
     mkdir -m 700 "$GNUPGHOME"
-    gpg --batch --quiet --keyserver hkps://keyring.debian.org --recv-keys "$cd_key" \
-        || die "could not fetch Debian CD signing key $cd_key (network? or set XGW_SKIP_GPG=1)"
+    # Fetch the key over HTTPS with curl rather than gpg --recv-keys (dirmngr
+    # is flaky behind proxies/firewalls). Authenticity comes from the VALIDSIG
+    # fingerprint check below, not from where the key was downloaded.
+    curl -fsSL --proto '=https' \
+        "https://keyring.debian.org/pks/lookup?op=get&options=mr&search=0x$cd_key" \
+        | sed -n '/BEGIN PGP PUBLIC KEY BLOCK/,/END PGP PUBLIC KEY BLOCK/p' >"$work/cd-key.asc" \
+        || die "could not download Debian CD signing key $cd_key (network? or set XGW_SKIP_GPG=1)"
+    [ -s "$work/cd-key.asc" ] || die "keyserver returned no key for $cd_key"
+    gpg --batch --quiet --import "$work/cd-key.asc" 2>/dev/null || die "could not import $cd_key"
     status=$(gpg --batch --status-fd 1 --verify "$cache/SHA512SUMS.sign" "$cache/SHA512SUMS" 2>/dev/null || true)
     grep -qE "^\[GNUPG:\] VALIDSIG .*$cd_key" <<<"$status" \
         || die "SHA512SUMS signature is NOT valid"
@@ -57,7 +70,9 @@ iso_name=$(grep -oE 'debian-[0-9.]+-amd64-netinst\.iso' "$cache/SHA512SUMS" | he
 [ -n "$iso_name" ] || die "no amd64 netinst ISO listed in SHA512SUMS"
 iso="$cache/$iso_name"
 
-verify_iso() { (cd "$cache" && grep "  $iso_name\$" SHA512SUMS | sha512sum --quiet -c -); }
+want_sha=$(awk -v n="$iso_name" '$2 == n || $2 == "*" n { print $1; exit }' "$cache/SHA512SUMS")
+[ -n "$want_sha" ] || die "no checksum for $iso_name"
+verify_iso() { [ "$(sha512sum "$iso" | cut -d' ' -f1)" = "$want_sha" ]; }
 
 if [ -f "$iso" ] && verify_iso 2>/dev/null; then
     log "using cached $iso_name"
