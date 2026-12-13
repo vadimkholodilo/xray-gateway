@@ -4,6 +4,7 @@
 # boot menus that start the unattended install.
 #
 # Usage: repack-iso.sh <stage-dir> <output.iso>
+#   stage-dir  payload appended to the installer initrd (preseed.cfg, xgw/)
 # Runs inside the builder container (os/installer/Dockerfile), started by
 # os/build-iso.sh. Works on any Debian/Ubuntu host with: xorriso cpio gzip
 # curl gnupg (coreutils). README.md "Building by hand" explains each step.
@@ -26,7 +27,9 @@ cache=${XGW_CACHE_DIR:-$(dirname "$out")/cache}
 cd_url=${DEBIAN_CD_URL:-https://cdimage.debian.org/debian-cd/current/amd64/iso-cd}
 cd_key=${DEBIAN_CD_KEY:-DF9B9C49EAA9298432589D76DA87E80D6294BE9B}
 
-for t in xorriso cpio gzip curl sha512sum; do
+LOGS_MB=${XGW_LOGS_MB:-32}   # size of the XGWLOGS partition on the stick
+
+for t in xorriso cpio gzip curl sha512sum mkfs.fat mcopy; do
     command -v "$t" >/dev/null || die "missing tool: $t"
 done
 [ -f "$stage/preseed.cfg" ] || die "$stage/preseed.cfg not found"
@@ -95,6 +98,28 @@ xorriso -osirrox on -indev "$iso" \
     | cpio --quiet -o -H newc -R 0:0) | gzip -9 >"$work/payload.gz"
 cat "$work/initrd.gz" "$work/payload.gz" >"$work/initrd-new.gz"
 
+# --- Writable log partition ---------------------------------------------------
+# A small FAT16 image appended as partition 3. The ISO filesystem is
+# read-only, so the installer writes its logs here (installer/usb-log.sh) and
+# you can read them by plugging the stick into any computer.
+mkfs.fat -F 16 -n XGWLOGS -C "$work/logs.img" $((LOGS_MB * 1024)) >/dev/null
+cat >"$work/README.txt" <<'EOF'
+xray-gateway installer logs
+===========================
+The installer copies its logs here every 10 seconds, and once more at the end.
+
+status.txt                 SUCCESS, FAILED, or IN PROGRESS (= still running,
+                           or stopped at a question / lost power)
+installer-syslog.txt       full Debian installer log. Search for "error" and
+                           look at the last lines to see where it stopped.
+partman.txt                disk partitioning log
+xray-gateway-install.txt   output of the gateway setup (install.sh)
+previous/                  the same files from the run before
+
+More help: README.md -> Troubleshooting, in the xray-gateway repository.
+EOF
+mcopy -i "$work/logs.img" "$work/README.txt" ::README.txt
+
 # --- Repack -----------------------------------------------------------------
 args=(-indev "$iso" -outdev "$out"
       -map "$work/initrd-new.gz" /install.amd/initrd.gz
@@ -104,8 +129,14 @@ if xorriso -osirrox on -indev "$iso" \
         && [ -f "$work/isolinux.orig" ]; then
     args+=(-map "$here/isolinux.cfg" /isolinux/isolinux.cfg)
 fi
-# Re-use the original El Torito / hybrid MBR / EFI boot setup unchanged.
-args+=(-boot_image any replay)
+# Re-use the original El Torito / hybrid MBR / GPT / EFI boot setup, with one
+# change: drop the Apple Partition Map (only used to boot old Intel Macs from
+# the stick). macOS prefers APM over MBR/GPT, so with it present a Mac would
+# not see the log partition. Then add the log partition (0x0e = FAT16 LBA).
+args+=(-boot_image any replay
+       -boot_image isolinux partition_entry=off
+       -boot_image isolinux partition_entry=gpt_basdat
+       -append_partition 3 0x0e "$work/logs.img")
 
 rm -f "$out"
 xorriso -report_about WARNING "${args[@]}"

@@ -102,7 +102,7 @@ fi
 # stage/xgw/config/       -> per-device config, moved to /etc/xray-gateway
 log "staging payload"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/xgw/config" "$OUT"
+mkdir -p "$STAGE/xgw/config"
 trap 'rm -rf "$STAGE"' EXIT
 
 # Copy the repo without .git, out/ and config.env. In a git checkout use git's
@@ -127,7 +127,7 @@ rm -f "$OUT/.payload-files"
 } >"$STAGE/xgw/config/gateway.env"
 printf '%s\n' "$pubkeys" >"$STAGE/xgw/config/authorized_keys"
 
-# Render preseed: replace every @@VAR@@ with its value.
+# Render a template: replace every @@VAR@@ with its value.
 render() {
     local content name
     content=$(<"$1")
@@ -135,7 +135,7 @@ render() {
                 GW_NETMASK GW_ROUTER GW_DNS GW_TIMEZONE GW_LOCALE GW_KEYMAP; do
         content=${content//"@@$name@@"/"${!name}"}
     done
-    case $content in *@@GW_*) die "unrendered placeholder left in $1" ;; esac
+    case $content in *@@[A-Z]*@@*) die "unrendered placeholder left in $1" ;; esac
     printf '%s\n' "$content"
 }
 render "$REPO/os/installer/preseed.cfg.tpl" >"$STAGE/preseed.cfg"

@@ -3,6 +3,11 @@
 #### and embeds the result as /preseed.cfg in the installer initrd, so it is
 #### read before any question is asked (including locale and network).
 
+### Headless diagnostics
+# Copy installer logs to the XGWLOGS partition on the USB stick every 10 s
+# (os/installer/usb-log.sh), so a stuck install can be read on a laptop.
+d-i preseed/early_command string sh /xgw/os/installer/usb-log.sh start
+
 ### Localization
 d-i debian-installer/locale string @@GW_LOCALE@@
 d-i localechooser/supported-locales multiselect @@GW_LOCALE@@
@@ -87,9 +92,14 @@ d-i grub-installer/force-efi-extra-removable boolean true
 d-i grub-installer/bootdev string default
 
 ### Hand over to the repo's own provisioning (see /install.sh)
+# The result (SUCCESS / FAILED) and final logs are written to the USB stick.
 d-i preseed/late_command string \
     cp -a /xgw /target/opt/xray-gateway && \
-    in-target /bin/sh -c 'GW_INSTALLER=1 /bin/bash /opt/xray-gateway/install.sh >/var/log/xray-gateway-install.log 2>&1'
+    in-target /bin/sh -c 'GW_INSTALLER=1 /bin/bash /opt/xray-gateway/install.sh >/var/log/xray-gateway-install.log 2>&1'; \
+    rc=$?; \
+    if [ $rc -eq 0 ]; then res=SUCCESS; else res="FAILED (install.sh exit code $rc)"; fi; \
+    sh /xgw/os/installer/usb-log.sh finish "$res"; \
+    exit $rc
 
 ### Finish: power OFF, not reboot. With the USB stick still inserted a reboot
 ### could start the installer again and wipe the fresh system.

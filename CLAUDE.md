@@ -78,7 +78,7 @@ Extension points other modules should use rather than editing `os/` files:
 | `os/build-iso.sh` | user's machine (macOS/Linux) | **bash 3.2 compatible** (no assoc arrays, `mapfile`, `${x,,}`); BSD and GNU tools; all heavy lifting goes through `docker run` |
 | `os/flash-usb.sh` | user's machine (macOS/Linux) | bash 3.2; platform code only inside its `case $(uname -s)` layer (`os_*` functions) |
 | `os/installer/repack-iso.sh` | inside the Docker builder image (Debian) | bash, GNU tools |
-| `os/installer/select-disk.sh` | debian-installer | **busybox ash, POSIX sh only**, no awk |
+| `os/installer/select-disk.sh`, `os/installer/usb-log.sh` | debian-installer | **busybox ash, POSIX sh only**, no awk, no `logger` |
 | `install.sh`, `*/provision.sh`, `lib/` | the gateway (Debian stable) | bash 5 |
 
 ## Checks before finishing a change
@@ -89,8 +89,16 @@ Extension points other modules should use rather than editing `os/` files:
   user explicitly asks, and never weaken its disk filtering or confirmation
   prompts.
 - For installer changes, build an ISO with a throwaway config
-  (`./os/build-iso.sh /path/to/test.env`) and, if possible, boot it in QEMU
-  (see `os/README.md`). If you changed build steps, also run the README's
+  (`./os/build-iso.sh /path/to/test.env`). Then run a full install in QEMU
+  inside Docker (x86 emulation works on Apple Silicon, just slowly):
+  - **Network:** set `GW_IP=10.0.2.15`, `GW_ROUTER=10.0.2.2` and
+    `GW_DNS=10.0.2.3` so the QEMU user network matches.
+  - **Hardware:** OVMF firmware, the ISO as a `usb-storage` device, the disk
+    as `nvme`.
+  - **Watching:** take screendumps through the QEMU monitor.
+  - **Afterwards:** read `XGWLOGS` with `mcopy -i usb.img@@<offset>`. Boot
+    the disk with `hostfwd` to port 22, check over SSH, then send
+    `system_powerdown` to test the power button. If you changed build steps, also run the README's
   "Building by hand" commands in a container and check that they still
   produce a working ISO.
 - For `flash-usb.sh` changes, test the Linux disk filter with stub
@@ -129,5 +137,18 @@ Extension points other modules should use rather than editing `os/` files:
 - mDNS (Avahi) announces only the hostname. Don't turn on the reflector or
   add service announcements without a reason. Docs refer to the gateway as
   `<GW_HOSTNAME>.local` first and the IP second.
+- Headless install feedback has two parts:
+  - **Beep:** GRUB `play` and a BEL in isolinux.
+  - **Logs:** the `XGWLOGS` FAT16 partition, written by `usb-log.sh`.
+
+  Speakup (installer speech) was tried and dropped at the user's request.
+  If it comes back, preseed `d-i espeakup/card`. Without it, the speech
+  script waits forever for Enter on machines with 0 or 2+ sound cards.
+
+  Rules for keeping them working:
+  - **Keep the APM removal in `repack-iso.sh`.** macOS prefers the Apple
+    Partition Map, and with it present the log partition is hidden on Macs.
+  - **Keep `late_command`'s structure.** It must call `usb-log.sh finish` on
+    both success and failure, and still exit with install.sh's code.
 - The installer powers off on purpose. Don't change it to reboot, because a
   reboot with the stick still in could start a reinstall loop.

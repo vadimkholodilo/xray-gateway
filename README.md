@@ -39,6 +39,7 @@ the router unencrypted, the same as without the gateway.
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [What happens, step by step](#what-happens-step-by-step)
+- [Following the install without a screen](#following-the-install-without-a-screen)
 - [Building by hand](#building-by-hand)
 - [Writing the USB stick by hand](#writing-the-usb-stick-by-hand)
 - [After the install](#after-the-install)
@@ -74,7 +75,8 @@ Next:
 
 1. Plug the stick into the mini PC and connect it to the router with a cable.
 2. Boot from the stick. The boot menu key is often F7, F11, F12 or Esc.
-3. Wait about 10–20 minutes. The PC **powers off** when it's done.
+3. Wait about 10–20 minutes. The PC **powers off** when it's done. No
+   screen needed. See [Following the install without a screen](#following-the-install-without-a-screen).
 4. Remove the stick and power the PC on.
 5. Connect with `ssh <GW_ADMIN_USER>@<GW_HOSTNAME>.local`, for example
    `ssh gwadmin@xray-gw.local`. The gateway announces its name on the LAN
@@ -113,10 +115,14 @@ fails. Each one can also be done by hand, as the next sections show.
       archive and appended to it. The Linux kernel unpacks both, so the
       installer starts with `/preseed.cfg` and `/xgw/` already in place.
    4. **Replaces the boot menus.** `/boot/grub/grub.cfg` (UEFI) and
-      `/isolinux/isolinux.cfg` (BIOS) start the automated install after
-      10 seconds.
-   5. **Repacks the ISO** with `xorriso -boot_image any replay`. This keeps
-      Debian's original BIOS, UEFI and hybrid-USB boot setup unchanged.
+      `/isolinux/isolinux.cfg` (BIOS) beep, then start the automated text
+      installer after 10 seconds.
+   5. **Creates the log partition.** A 32 MB FAT16 image labelled `XGWLOGS`
+      holds a `README.txt`.
+   6. **Repacks the ISO** with `xorriso -boot_image any replay`. This keeps
+      Debian's BIOS, UEFI and hybrid-USB boot setup. It drops the Apple
+      Partition Map, which is only for booting old Intel Macs and would hide
+      the log partition from macOS. It also appends `XGWLOGS` as partition 3.
 5. **Result:** `out/xray-gateway-installer.iso`. The downloaded Debian ISO is
    cached in `out/cache/`.
 
@@ -131,10 +137,12 @@ fails. Each one can also be done by hand, as the next sections show.
 
 ### 3. Debian installer (on the mini PC, 10–20 minutes, no screen needed)
 
-1. **Boots** from the stick. After the 10-second menu, the automated install
-   starts.
+1. **Boots** from the stick and **beeps** when the menu appears. After the
+   10-second menu, the automated text-mode install starts.
 2. **Reads `/preseed.cfg`** from the initrd before asking anything. Language,
-   keyboard, network and every other question are pre-answered.
+   keyboard, network and every other question are pre-answered. It also
+   starts `os/installer/usb-log.sh`, which copies the installer logs to the
+   stick's `XGWLOGS` partition every 10 seconds.
 3. **Configures the network.** It sets the static IP, netmask, router and
    DNS. DHCP is never used. It loads non-free firmware if the network card
    needs it.
@@ -154,9 +162,32 @@ fails. Each one can also be done by hand, as the next sections show.
    (`<hostname>.local`), sysctl, forwarding, firewall and log limits. See
    [os/README.md](os/README.md). The log is at
    `/var/log/xray-gateway-install.log`.
-8. **Installs GRUB** to the chosen disk, including the fallback EFI path,
+8. **Writes the result** (`SUCCESS` or `FAILED`) and the final logs to the
+   stick, then unmounts it cleanly.
+9. **Installs GRUB** to the chosen disk, including the fallback EFI path,
    then **powers off**. It powers off rather than rebooting, so it can't boot
    the stick again and reinstall.
+
+## Following the install without a screen
+
+| Signal | Meaning |
+|--------|---------|
+| **Beep** a few seconds after power-on | The stick booted and the menu is up. The install starts 10 s later. This needs a PC speaker or buzzer, which many mini PCs don't have. |
+| **PC powers off** by itself | The install **succeeded**. Remove the stick and power on. |
+| **PC still on** after about 30 minutes | It **failed** or is waiting at a question. Read the logs on the stick (below). |
+
+**Logs on the USB stick.** Pull the stick, even while the PC is still on;
+the logs are at most 10 seconds old. Plug it into any computer. A volume
+called **`XGWLOGS`** appears, containing:
+
+| File | Contents |
+|------|----------|
+| `status.txt` | `SUCCESS`, `FAILED (install.sh exit code N)` or `IN PROGRESS` (still running, waiting at a question, or lost power) |
+| `installer-syslog.txt` | The full Debian installer log. The last lines show where it stopped. Search for `error`. |
+| `partman.txt` | Disk partitioning log |
+| `xray-gateway-install.txt` | Output of the gateway setup (`install.sh`) |
+| `previous/` | The same files from the run before |
+
 
 ## Building by hand
 
@@ -242,16 +273,32 @@ xorriso -osirrox on -indev "out/cache/$ISO" -extract /install.amd/initrd.gz "$W/
 cat "$W/initrd.gz" "$W/payload.gz" > "$W/initrd-new.gz"
 ```
 
-**5. Repack the ISO.**
+**5. Create the log partition image.**
+
+```sh
+apt-get install -y dosfstools mtools
+mkfs.fat -F 16 -n XGWLOGS -C "$W/logs.img" 32768
+echo "xray-gateway installer logs" > "$W/README.txt"
+mcopy -i "$W/logs.img" "$W/README.txt" ::README.txt
+```
+
+**6. Repack the ISO.**
 
 ```sh
 xorriso -indev "out/cache/$ISO" -outdev out/xray-gateway-installer.iso \
   -map "$W/initrd-new.gz" /install.amd/initrd.gz \
   -map os/installer/grub.cfg /boot/grub/grub.cfg \
   -map os/installer/isolinux.cfg /isolinux/isolinux.cfg \
-  -boot_image any replay
+  -boot_image any replay \
+  -boot_image isolinux partition_entry=off \
+  -boot_image isolinux partition_entry=gpt_basdat \
+  -append_partition 3 0x0e "$W/logs.img"
 exit   # leave the container
 ```
+
+The two `partition_entry` lines drop the Apple Partition Map so macOS can
+see `XGWLOGS`. `-append_partition` adds the log partition after the ISO
+data.
 
 On Linux, files the container created belong to root. Fix that with
 `sudo chown -R "$USER" out`.
@@ -337,8 +384,9 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
 | Key download or signature check fails | Usually a network or proxy problem. Retry. As a last resort, `XGW_SKIP_GPG=1 ./os/build-iso.sh` still checks the SHA512 over HTTPS, but it is less safe. |
 | `flash-usb.sh` finds no disks | The stick must be on USB. SD-card readers and Thunderbolt enclosures are not offered. Run `./os/flash-usb.sh --list`, or [write it by hand](#writing-the-usb-stick-by-hand). |
 | Mini PC doesn't boot the stick | Pick the stick in the firmware's boot menu. Prefer the "UEFI: …" entry. If it's still ignored, try turning off Secure Boot, or switch between UEFI and Legacy/CSM mode. |
-| Installer stops and asks a question | Something in the preseed didn't fit this machine. Connect a screen. The question shows the cause. Press Alt+F4 for the installer log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
-| "Execution of preseeded command failed" | `install.sh` failed. Debian itself is installed. Continue, boot it, log in at the console with your admin user and password, read `/var/log/xray-gateway-install.log`, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
+| Installer stops and asks a question | Something in the preseed didn't fit this machine. Read `installer-syslog.txt` on the stick's `XGWLOGS` volume (see [Following the install without a screen](#following-the-install-without-a-screen)), or connect a screen, where the question shows the cause and Alt+F4 shows the log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
+| `status.txt` says `FAILED` / "Execution of preseeded command failed" | `install.sh` failed. Its output is in `xray-gateway-install.txt` on the stick. Debian itself is installed. Power off, remove the stick, boot, log in at the console with your admin user and password, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
+| No `XGWLOGS` volume when the stick is plugged in | The stick was written with an older ISO, or with a tool that rewrites it (Rufus ISO mode). Rebuild and write it with `flash-usb.sh` or `dd`. |
 | Can't SSH in after the install | Check that the PC is powered on and that `ping <GW_IP>` works. Make sure **`GW_IP` is outside the router's DHCP pool**, or another device may take the same address. Connect with the key you configured, e.g. `ssh -i ~/.ssh/id_ed25519 …`. As a fallback, log in at the console with your password. |
 | `xray-gw.local` doesn't resolve | Use the IP to connect in the meantime. **Wi-Fi:** many routers block multicast between Wi-Fi and wired devices. Turn off "AP/client isolation" and "multicast/IGMP snooping" or "multicast enhancement" on the router. **Client support:** macOS, iOS, Linux (with `libnss-mdns`) and Windows 10+ resolve `.local` names. Android support varies by app. **Name clash:** if another device already uses the name, Avahi renames the gateway to `xray-gw-2.local` (`journalctl -u avahi-daemon` shows this). |
 | Power button does nothing | Run `journalctl -b -u systemd-logind \| grep -i power` over SSH. If no "Power key pressed" line appears, check the firmware for a power-button setting. As a fallback, run `sudo poweroff` over SSH. |
@@ -370,7 +418,8 @@ lib/common.sh        shared bash helpers for on-gateway scripts
 os/                  core OS: unattended installer ISO + base provisioning
   build-iso.sh       (your computer) builds out/xray-gateway-installer.iso via Docker
   flash-usb.sh       (your computer, macOS/Linux) writes the ISO to a USB stick
-  installer/         preseed template, disk picker, boot menus, ISO repack, Dockerfile
+  installer/         preseed template, boot menus, disk picker, USB log writer,
+                     ISO repack, Dockerfile
   provision.sh       (gateway) SSH, auto-updates, sysctl, forwarding, firewall
   files/             config files installed by provision.sh
 ```

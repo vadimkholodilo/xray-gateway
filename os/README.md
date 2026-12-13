@@ -13,9 +13,10 @@ This file covers what the module configures and why.
 | `flash-usb.sh` | Writes and verifies the USB stick (macOS + Linux) |
 | `installer/preseed.cfg.tpl` | Debian installer answers (network, accounts, partitioning, packages, `late_command`) |
 | `installer/select-disk.sh` | Runs inside the installer and picks the internal target disk |
-| `installer/repack-iso.sh` | Downloads and verifies Debian, appends the payload to the initrd, repacks the ISO |
-| `installer/grub.cfg`, `installer/isolinux.cfg` | Boot menus (UEFI / BIOS) that auto-start the install |
-| `installer/Dockerfile` | Build toolchain image (xorriso, cpio, gnupg, mkpasswd) |
+| `installer/usb-log.sh` | Runs inside the installer and copies its logs to the stick's `XGWLOGS` partition every 10 s, then writes the final result |
+| `installer/repack-iso.sh` | Downloads and verifies Debian, appends the payload to the initrd, adds the log partition, repacks the ISO |
+| `installer/grub.cfg`, `installer/isolinux.cfg` | Boot menus (UEFI / BIOS): beep, then auto-start the text installer |
+| `installer/Dockerfile` | Build toolchain image (xorriso, cpio, gnupg, mkpasswd, dosfstools, mtools) |
 | `provision.sh` + `files/` | Base configuration applied on the gateway |
 
 ## What provision.sh sets up

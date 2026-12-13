@@ -4,5 +4,5 @@
 FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        xorriso cpio gzip curl ca-certificates gnupg whois \
+        xorriso cpio gzip curl ca-certificates gnupg whois dosfstools mtools \
  && rm -rf /var/lib/apt/lists/*
