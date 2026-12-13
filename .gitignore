@@ -1,0 +1,7 @@
+# Local build configuration (contains your password hash and network details)
+config.env
+
+# Build output: generated ISO, staging area, downloaded Debian images
+out/
+
+.DS_Store
