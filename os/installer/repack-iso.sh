@@ -116,9 +116,18 @@ partman.txt                disk partitioning log
 xray-gateway-install.txt   output of the gateway setup (install.sh)
 previous/                  the same files from the run before
 
+No screen on the mini PC, but Windows is still installed on it?
+Plug this stick in, open this drive and run boot-usb-from-windows.cmd.
+It makes the PC boot this stick once (UEFI only). The install then erases
+the internal disk, including Windows.
+
 More help: README.md -> Troubleshooting, in the xray-gateway repository.
 EOF
 mcopy -i "$work/logs.img" "$work/README.txt" ::README.txt
+# Lets a UEFI PC whose firmware setup you can't reach (no matching screen)
+# boot this stick once, from its existing Windows install.
+mcopy -i "$work/logs.img" \
+    "$here/windows/boot-usb-from-windows.ps1" "$here/windows/boot-usb-from-windows.cmd" ::
 
 # --- Repack -----------------------------------------------------------------
 args=(-indev "$iso" -outdev "$out"

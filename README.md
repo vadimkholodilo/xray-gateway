@@ -40,6 +40,7 @@ the router unencrypted, the same as without the gateway.
 - [Quick start](#quick-start)
 - [What happens, step by step](#what-happens-step-by-step)
 - [Following the install without a screen](#following-the-install-without-a-screen)
+- [No screen at all? Start from Windows](#no-screen-at-all-start-from-windows)
 - [Building by hand](#building-by-hand)
 - [Writing the USB stick by hand](#writing-the-usb-stick-by-hand)
 - [After the install](#after-the-install)
@@ -118,7 +119,8 @@ fails. Each one can also be done by hand, as the next sections show.
       `/isolinux/isolinux.cfg` (BIOS) beep, then start the automated text
       installer after 10 seconds.
    5. **Creates the log partition.** A 32 MB FAT16 image labelled `XGWLOGS`
-      holds a `README.txt`.
+      holds a `README.txt` and the Windows helper that boots the stick once
+      (see [No screen at all? Start from Windows](#no-screen-at-all-start-from-windows)).
    6. **Repacks the ISO** with `xorriso -boot_image any replay`. This keeps
       Debian's BIOS, UEFI and hybrid-USB boot setup. It drops the Apple
       Partition Map, which is only for booting old Intel Macs and would hide
@@ -187,6 +189,44 @@ called **`XGWLOGS`** appears, containing:
 | `partman.txt` | Disk partitioning log |
 | `xray-gateway-install.txt` | Output of the gateway setup (`install.sh`) |
 | `previous/` | The same files from the run before |
+
+## No screen at all? Start from Windows
+
+To boot the stick you normally pick it in the firmware's boot menu, and that
+needs a screen. If you can't connect one (for example, the mini PC only has
+VGA and your monitor only has HDMI), but the PC still runs Windows and you
+can use it (for example with a screen reader or Remote Desktop), Windows can
+choose the next boot device instead. This only works if the PC boots in
+UEFI mode.
+
+1. Plug the stick into the mini PC while Windows is running.
+2. Open the drive called **`XGWLOGS`** in File Explorer and run
+   **`boot-usb-from-windows.cmd`**. Choose Yes at the User Account Control
+   prompt.
+3. The script reads out its findings in plain text: UEFI or legacy BIOS,
+   Secure Boot, the USB disks Windows sees and a numbered list of the
+   firmware's boot entries. It points out which one looks like the stick.
+   You type a number, then confirm with `yes`.
+4. It asks whether to restart now. The PC boots the stick **once**, beeps,
+   installs, erases the internal disk (including Windows) and powers off.
+
+If the stick isn't in the list, restart Windows once with the stick plugged
+in and run the script again; some firmware only lists USB devices that were
+present at boot. To cancel after the script has run, before restarting:
+`bcdedit /deletevalue {fwbootmgr} bootsequence` in an administrator prompt.
+
+By hand, in an administrator PowerShell:
+
+```powershell
+bcdedit /enum '{current}'     # path must end in winload.efi (UEFI)
+bcdedit /enum firmware        # find the stick's entry, copy its identifier
+bcdedit /set '{fwbootmgr}' bootsequence '{the-identifier}'
+Restart-Computer
+```
+
+If the PC boots in legacy BIOS mode, Windows can't do this. Use a VGA to HDMI
+converter (input VGA, output HDMI; plain "HDMI to VGA" cables only work the
+other way) or press the boot-menu key at power-on without seeing it.
 
 
 ## Building by hand
@@ -280,6 +320,8 @@ apt-get install -y dosfstools mtools
 mkfs.fat -F 16 -n XGWLOGS -C "$W/logs.img" 32768
 echo "xray-gateway installer logs" > "$W/README.txt"
 mcopy -i "$W/logs.img" "$W/README.txt" ::README.txt
+mcopy -i "$W/logs.img" os/installer/windows/boot-usb-from-windows.ps1 \
+  os/installer/windows/boot-usb-from-windows.cmd ::
 ```
 
 **6. Repack the ISO.**
@@ -383,6 +425,7 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
 | `cannot talk to Docker` | Start Docker Desktop. On Linux, run `sudo usermod -aG docker $USER` and log in again. |
 | Key download or signature check fails | Usually a network or proxy problem. Retry. As a last resort, `XGW_SKIP_GPG=1 ./os/build-iso.sh` still checks the SHA512 over HTTPS, but it is less safe. |
 | `flash-usb.sh` finds no disks | The stick must be on USB. SD-card readers and Thunderbolt enclosures are not offered. Run `./os/flash-usb.sh --list`, or [write it by hand](#writing-the-usb-stick-by-hand). |
+| No screen fits the mini PC | If Windows is still on it, boot the stick from Windows: see [No screen at all? Start from Windows](#no-screen-at-all-start-from-windows). |
 | Mini PC doesn't boot the stick | Pick the stick in the firmware's boot menu. Prefer the "UEFI: …" entry. If it's still ignored, try turning off Secure Boot, or switch between UEFI and Legacy/CSM mode. |
 | Installer stops and asks a question | Something in the preseed didn't fit this machine. Read `installer-syslog.txt` on the stick's `XGWLOGS` volume (see [Following the install without a screen](#following-the-install-without-a-screen)), or connect a screen, where the question shows the cause and Alt+F4 shows the log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
 | `status.txt` says `FAILED` / "Execution of preseeded command failed" | `install.sh` failed. Its output is in `xray-gateway-install.txt` on the stick. Debian itself is installed. Power off, remove the stick, boot, log in at the console with your admin user and password, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
@@ -420,6 +463,7 @@ os/                  core OS: unattended installer ISO + base provisioning
   flash-usb.sh       (your computer, macOS/Linux) writes the ISO to a USB stick
   installer/         preseed template, boot menus, disk picker, USB log writer,
                      ISO repack, Dockerfile
+    windows/         copied to the stick: boots it once from Windows (no screen)
   provision.sh       (gateway) SSH, auto-updates, sysctl, forwarding, firewall
   files/             config files installed by provision.sh
 ```
