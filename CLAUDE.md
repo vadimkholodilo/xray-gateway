@@ -115,5 +115,15 @@ Extension points other modules should use rather than editing `os/` files:
   gateway, so the docs tell the user to turn IPv6 off on the router's LAN
   side.
 - Until `xray/` adds a kill switch, forwarded traffic leaves unencrypted.
+- There is deliberately no read-only root. It conflicts with
+  unattended-upgrades; see os/README.md, "Why not a read-only root
+  filesystem?". Power-loss safety comes from:
+  - the power button shutdown (logind);
+  - the `unattended-upgrades` shutdown hook;
+  - `fsck.repair=yes` and `panic=10` on the GRUB command line;
+  - `xray-gateway-dpkg-recover.service`.
+
+  Don't remove these. Any new service must stop quickly, within the
+  30 s `DefaultTimeoutStopSec`, or set its own timeout.
 - The installer powers off on purpose. Don't change it to reboot, because a
   reboot with the stick still in could start a reinstall loop.

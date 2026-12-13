@@ -25,6 +25,8 @@ This file covers what the module configures and why.
 | SSH | Key-only login. Root login, passwords and keyboard-interactive are off. Only `GW_ADMIN_USER` may log in. |
 | Accounts | Root is locked. The admin password works only for the console and sudo. |
 | Updates | `unattended-upgrades` installs security updates, point releases and stable-updates daily, removes unused kernels and dependencies, and reboots at `GW_REBOOT_TIME` when an update needs it. `needrestart` restarts services automatically. |
+| Power | A short press of the power button triggers a clean shutdown (logind `HandlePowerKey=poweroff`, ignoring inhibitor locks). Sleep, suspend and hibernate are masked, and the lid switch is ignored. The default service stop timeout is 30 s, while `unattended-upgrades` keeps its own longer timeout so a running upgrade finishes first. |
+| Power loss | The GRUB kernel command line gets `fsck.repair=yes` (repair at boot without asking) and `panic=10` (reboot after a kernel panic). `xray-gateway-dpkg-recover.service` runs `dpkg --configure -a` at boot. Upgrades run in small steps (`MinimalSteps`). |
 | Forwarding | IPv4 forwarding is on. Traffic from the LAN subnet (worked out from `GW_IP`/`GW_NETMASK`) to anywhere outside it is forwarded and **masqueraded** to the gateway's IP. IPv6 is never forwarded. |
 | Firewall | nftables blocks inbound traffic by default and allows SSH and ICMP. Forwarding allows only LAN → non-LAN IPv4 plus replies. Other modules add rules in `/etc/nftables.d/NN-*.nft`. |
 | sysctl | Hides kernel pointers and dmesg, blocks unprivileged BPF, ignores redirects and source routing, and **never sends ICMP redirects** (on a one-NIC gateway, redirects would tell clients to bypass it). |
@@ -42,6 +44,31 @@ outgoing half of each connection, and conntrack would drop the rest as
 invalid. Masquerading makes replies come back through the gateway. This was
 checked in a Docker test: without the `nat` table, the forwarded connections
 time out.
+
+## Why not a read-only root filesystem?
+
+A read-only root would make power cuts harmless, but it conflicts with
+automatic security updates, which must write to `/usr`, `/etc` and
+`/var/lib/dpkg`. The usual workarounds all have real costs:
+
+- **RAM overlay** (overlayroot style): updates and config changes vanish on
+  reboot, so the box never stays patched.
+- **Remounting read-write around each apt run:** remounting read-only again
+  is often refused while upgraded libraries are still open, so the root
+  quietly stays writable.
+- **A/B system images:** robust, but a large project in itself.
+
+Instead, this module removes the actual risks:
+
+| Risk | What handles it |
+|------|-----------------|
+| Losing data that hasn't been written yet | Clean shutdown on a short press of the power button |
+| Filesystem corruption | ext4 journaling, plus `fsck.repair=yes` at boot |
+| Packages broken by an interrupted update | Shutdown waits for a running upgrade; `dpkg --configure -a` at boot; small upgrade steps |
+| Boot hanging at a console prompt | `fsck.repair=yes`, `panic=10` |
+
+If you want a truly frozen box later (no automatic updates), an optional
+overlay mode can be added as its own module.
 
 ## Safety notes
 

@@ -42,6 +42,7 @@ the router unencrypted, the same as without the gateway.
 - [Building by hand](#building-by-hand)
 - [Writing the USB stick by hand](#writing-the-usb-stick-by-hand)
 - [After the install](#after-the-install)
+- [Power and shutdown](#power-and-shutdown)
 - [Troubleshooting](#troubleshooting)
 - [Router setup](#router-setup)
 - [Layout](#layout)
@@ -147,7 +148,8 @@ fails. Each one can also be done by hand, as the next sections show.
    `late_command`) copies `/xgw` to `/opt/xray-gateway` and runs
    `/opt/xray-gateway/install.sh` in the new system. That moves the config to
    `/etc/xray-gateway/` and applies the `os` module: SSH hardening, automatic
-   updates, sysctl, forwarding, firewall and log limits. See
+   updates, power button shutdown and power-loss recovery, sysctl,
+   forwarding, firewall and log limits. See
    [os/README.md](os/README.md). The log is at
    `/var/log/xray-gateway-install.log`.
 8. **Installs GRUB** to the chosen disk, including the fallback EFI path,
@@ -290,6 +292,7 @@ sudo cat /var/log/xray-gateway-install.log     # output of the setup step
 sudo nft list ruleset                          # firewall + NAT
 sysctl net.ipv4.ip_forward                     # should be 1
 systemctl list-timers 'apt-*'                  # automatic updates scheduled
+systemd-analyze cat-config systemd/logind.conf | grep HandlePowerKey   # = poweroff
 ```
 
 **Re-applying configuration.** `install.sh` is idempotent: running it again
@@ -302,6 +305,28 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
     && sudo /opt/xray-gateway/install.sh'
 ```
 
+## Power and shutdown
+
+- **To turn the gateway off, press the power button once, briefly.** It
+  shuts down cleanly, usually within a few seconds and at most about
+  30 seconds. If an automatic update is running, shutdown waits until it
+  finishes.
+- **Don't hold the button down.** Holding it for about 4 seconds is the
+  firmware's forced power-off, the same as pulling the plug.
+- **Power cuts are survivable:**
+  - ext4's journal keeps the filesystem consistent.
+  - At boot, any filesystem errors are repaired automatically
+    (`fsck.repair=yes`), without waiting for someone at a console.
+  - Packages an interrupted update left half-installed are finished
+    (`xray-gateway-dpkg-recover.service`).
+  - After a kernel panic, the PC reboots by itself.
+- **Recommended firmware (BIOS/UEFI) setting:** set "Restore on AC power
+  loss" (also called "AC Power Recovery" or "After Power Failure") to
+  **Power On**. The gateway then comes back by itself after a power outage.
+- **Why not a read-only root filesystem?** It would block the automatic
+  security updates, which have to write to the system. See
+  [os/README.md](os/README.md#why-not-a-read-only-root-filesystem).
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
@@ -313,6 +338,8 @@ ssh <user>@<GW_IP> 'sudo rsync -a --delete /tmp/xray-gateway/ /opt/xray-gateway/
 | Installer stops and asks a question | Something in the preseed didn't fit this machine. Connect a screen. The question shows the cause. Press Alt+F4 for the installer log. **Network questions:** the cable is unplugged, `GW_IP`/`GW_ROUTER` is wrong, or the network card needs firmware. **Disk questions:** no internal disk was found. |
 | "Execution of preseeded command failed" | `install.sh` failed. Debian itself is installed. Continue, boot it, log in at the console with your admin user and password, read `/var/log/xray-gateway-install.log`, fix the problem and run `sudo /opt/xray-gateway/install.sh`. |
 | Can't SSH in after the install | Check that the PC is powered on and that `ping <GW_IP>` works. Make sure **`GW_IP` is outside the router's DHCP pool**, or another device may take the same address. Connect with the key you configured, e.g. `ssh -i ~/.ssh/id_ed25519 …`. As a fallback, log in at the console with your password. |
+| Power button does nothing | Run `journalctl -b -u systemd-logind \| grep -i power` over SSH. If no "Power key pressed" line appears, check the firmware for a power-button setting. As a fallback, run `sudo poweroff` over SSH. |
+| Gateway doesn't come back after a power outage | Set "Restore on AC power loss" to **Power On** in the firmware. See [Power and shutdown](#power-and-shutdown). |
 | PC reinstalls itself on every boot | The stick is still plugged in and comes first in the boot order. Remove it. |
 
 ## Router setup

@@ -1,0 +1,16 @@
+# Managed by xray-gateway (os module).
+# If power was lost during a package upgrade, finish configuring the
+# half-installed packages at boot, before the next upgrade runs.
+[Unit]
+Description=Finish package operations interrupted by power loss
+After=local-fs.target
+Before=apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
+
+[Service]
+Type=oneshot
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/dpkg --force-confdef --force-confold --configure -a
+StandardInput=null
+
+[Install]
+WantedBy=multi-user.target

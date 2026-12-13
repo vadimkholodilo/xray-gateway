@@ -77,12 +77,43 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
 Unattended-Upgrade::Automatic-Reboot-Time "$GW_REBOOT_TIME";
 Unattended-Upgrade::SyslogEnable "true";
+// Upgrade in small steps so a power cut interrupts as little as possible.
+Unattended-Upgrade::MinimalSteps "true";
 Dpkg::Options { "--force-confdef"; "--force-confold"; };
 EOF
 # Restart affected services automatically after library upgrades.
 install_file 644 "$FILES/needrestart.conf" /etc/needrestart/conf.d/50-xray-gateway.conf
 svc enable apt-daily.timer
 svc enable apt-daily-upgrade.timer
+# Its stop hook makes shutdown wait until a running upgrade has finished.
+svc enable unattended-upgrades
+
+# ---------------------------------------------------------------------------
+step "Power button + power-loss resilience"
+# Short press of the power button = clean shutdown (handled by logind).
+install_file 644 "$FILES/power/logind.conf" /etc/systemd/logind.conf.d/50-xray-gateway.conf
+install_file 644 "$FILES/power/system.conf" /etc/systemd/system.conf.d/50-xray-gateway.conf
+# A gateway must never suspend.
+for t in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
+    svc mask "$t"
+done
+# Finish package operations that a power cut interrupted, at boot.
+install_file 644 "$FILES/power/xray-gateway-dpkg-recover.service" \
+    /etc/systemd/system/xray-gateway-dpkg-recover.service
+# Repair filesystems at boot without a console prompt; reboot after a panic.
+install_file 644 "$FILES/power/grub.cfg" /etc/default/grub.d/50-xray-gateway.cfg
+if command -v update-grub >/dev/null && [ -d /boot/grub ]; then
+    update-grub 2>&1 | sed 's/^/    /'
+else
+    warn "update-grub not available; kernel options apply after the next GRUB update"
+fi
+if ! in_chroot; then
+    systemctl daemon-reload
+    systemctl daemon-reexec          # pick up DefaultTimeoutStopSec
+    systemctl kill -s HUP systemd-logind \
+        || warn "could not signal systemd-logind; power button config applies after reboot"
+fi
+svc enable xray-gateway-dpkg-recover.service
 
 # ---------------------------------------------------------------------------
 step "Kernel / network hardening (sysctl)"
